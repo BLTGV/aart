@@ -7,7 +7,7 @@
     "aart": "./bin/aart.mjs"
   },
   "scripts": {
-    "lint": "node --check bin/aart.mjs && node --check lib/cli.mjs",
+    "lint": "node --check bin/aart.mjs && node --check lib/cli.mjs && node --check lib/ticket.mjs && node --check lib/v2-store.mjs && node --check lib/gateway.mjs",
     "test": "node --test"
   },
   "files": [

@@ -134,3 +134,33 @@ Revocation targets one share token at a time. Other artifacts published from the
 - AART uploads `robots.txt` with `Disallow: /`.
 - AART injects `<meta name="robots" content="noindex,nofollow">` into uploaded HTML if missing.
 - Unguessable URLs are easy sharing, not authentication.
+
+## Versioned Private Artifacts & Gateway (v2, additive)
+
+All v1 R2 commands (`setup`, `doctor`, `validate`, `publish`, `update`, `revoke`) remain unchanged. For sensitive or iterated artifacts that need immutable versions, offline asset vendoring, and authenticated per-artifact origins (such as `*.aart.bzdr.dev`, kept disjoint from your app/SSO apex domain), AART also includes additive v2 commands:
+
+```bash
+# 1. Generate an Ed25519 keypair for short-lived viewer tickets
+aart keygen --out-dir ./keys
+
+# 2. Pack an immutable versioned bundle (v1, v2, ...) and emit a receipt for `work artifact --file -`
+aart pack ./artifact \
+  --store /srv/aart-store \
+  --partition recon-internal \
+  --slug q2-margin-brief \
+  --mode private \
+  --vendor \
+  --content-domain aart.bzdr.dev \
+  --json
+
+# 3. Serve private artifacts with per-artifact origins, host-only cookies, and airgapped CSP
+aart serve --store /srv/aart-store --public-key ./keys/aart-ticket.pub --host 127.0.0.1 --port 8250
+
+# 4. Revoke a specific version immediately (gateway responds 410 Gone)
+aart revoke-v2 --store /srv/aart-store --partition recon-internal --slug q2-margin-brief --version 1
+```
+
+Security guarantees of the v2 gateway:
+- **Disjoint per-artifact origins:** each `(partition, slug, vN)` maps to its own deterministic subdomain `<sha256[:20]>.<content-domain>`, isolating browser storage and cookies between artifacts and away from your main application domain.
+- **Short-lived Ed25519 viewer tickets:** `/_aart/enter?ticket=...` verifies signature, expiry, partition, slug, and version, then sets a host-only `HttpOnly` cookie (`__Host-aart_v` over HTTPS) and `302` redirects to `/` with `Referrer-Policy: no-referrer`.
+- **Airgapped CSP:** responses enforce `connect-src 'self'`, `form-action 'none'`, `frame-ancestors 'none'`, `object-src 'none'`, and `X-Robots-Tag: noindex, noarchive`. Use `--vendor` during `aart pack` to localize external CDN `<script>`/`<link>` tags before packing.
