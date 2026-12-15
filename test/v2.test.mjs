@@ -561,7 +561,7 @@ test("v2 inputs reject invalid numeric values, unsupported modes and malformed f
   const secretFile = path.join(tmp, "secret");
   fs.writeFileSync(pubKeyFile, pair.publicKey);
   const serve = ["serve", "--store", storeRoot, "--public-key", pubKeyFile, "--port=0"];
-  for (const size of [0, 31]) {
+  for (const size of [0, 31, 32, 64]) {
     const cookieSecret = Buffer.alloc(size);
     assert.throws(() => createGatewayHandler({ storeRoot, cookieSecret }), /32 bytes/);
     fs.writeFileSync(secretFile, cookieSecret);
@@ -570,4 +570,34 @@ test("v2 inputs reject invalid numeric values, unsupported modes and malformed f
   assert.match(cli(...serve, "--cookie-ttl=0").stderr, /TTL/);
   assert.equal(cli(...serve, "--cookie-ttl").status, 1);
   assert.throws(() => createGatewayHandler({ storeRoot, cookieTtlSeconds: Infinity }), /TTL/);
+});
+
+test("one-second tickets expire after one second", () => {
+  const pair = generateEd25519Keypair();
+  const claims = { partition: "ops", slug: "one", versionNum: 1, ttlSeconds: 1 };
+  const token = mintViewerTicket(pair.privateKey, claims, 100);
+  assert.equal(verifyViewerTicket(pair.publicKey, token, claims, 100).exp, 101);
+  assert.throws(() => verifyViewerTicket(pair.publicKey, token, claims, 101), /expired/);
+});
+
+test("a killed publisher releases the directory and a retry finishes both indexes", async t => {
+  const { pack, slugRoot, storeRoot } = packFixture(t);
+  const { manifest: { versionNum, originHost } } = await pack();
+  const route = path.join(storeRoot, "hosts", originHost + ".json");
+  const latest = path.join(slugRoot, "latest.json");
+  fs.unlinkSync(route);
+  fs.unlinkSync(latest);
+  const interrupted = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs";
+    import { spawnSync } from "node:child_process";
+    const fd = fs.openSync(".", "r");
+    if (spawnSync("flock", ["-n","3"], {stdio:["ignore","ignore","ignore",fd]}).status) process.exit(1);
+    fs.writeFileSync(".pending.json", process.argv[1]);
+    process.kill(process.pid, "SIGKILL");
+  `, JSON.stringify({ versionNum, originHost })], {cwd:slugRoot});
+  assert.equal(interrupted.signal, "SIGKILL");
+  await assert.rejects(pack({ versionNum }), /Immutable version/);
+  assert.equal(JSON.parse(fs.readFileSync(route)).versionNum, 1);
+  assert.equal(JSON.parse(fs.readFileSync(latest)).versionNum, 1);
+  assert.equal((await pack()).manifest.versionNum, 2);
 });

@@ -139,7 +139,7 @@ Revocation targets one share token at a time. Other artifacts published from the
 
 All v1 R2 commands (`setup`, `doctor`, `validate`, `publish`, `update`, `revoke`) remain unchanged. V2 adds immutable versions and authenticated per-artifact origins.
 
-Run these commands from the AART checkout. Use a dedicated content domain on a different registrable domain from your application and SSO. Configure wildcard DNS and HTTPS for the content domain, and forward requests to the loopback gateway with the original Host header. Restrict access to the store and keep key material outside both the store and the artifact source. Configure the proxy and any upstream logging or monitoring to omit query strings for `/_aart/enter`.
+Run these commands from the AART checkout on Linux with util-linux `flock` and a local filesystem. The next pack finishes any interrupted publication before allocating a version. Use a dedicated content domain on a different registrable domain from your application and SSO. Configure wildcard DNS and HTTPS for the content domain, and forward requests to the loopback gateway with the original Host header. Restrict access to the store and keep key material outside both the store and the artifact source. Configure the proxy and any upstream logging or monitoring to omit query strings for `/_aart/enter`.
 
 ```bash
 # Create a signing pair in an operator-only directory.
@@ -158,7 +158,7 @@ aart pack ./artifact \
 
 # Give the gateway only the public key. By default it generates a fresh
 # cookie secret on startup. To retain sessions across restarts, supply
-# --cookie-secret-file with a protected file containing 32 random bytes.
+# --cookie-secret-file with a protected file containing 32 cryptographically random bytes.
 aart serve --store /srv/aart-store --public-key ./keys/aart-ticket.pub \
   --host 127.0.0.1 --port 8250
 ```
