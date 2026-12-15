@@ -134,3 +134,61 @@ Revocation targets one share token at a time. Other artifacts published from the
 - AART uploads `robots.txt` with `Disallow: /`.
 - AART injects `<meta name="robots" content="noindex,nofollow">` into uploaded HTML if missing.
 - Unguessable URLs are easy sharing, not authentication.
+
+## Versioned Private Artifacts & Gateway (v2, additive)
+
+All v1 R2 commands (`setup`, `doctor`, `validate`, `publish`, `update`, `revoke`) remain unchanged. V2 adds immutable versions and authenticated per-artifact origins.
+
+Run these commands from the AART checkout on Linux with util-linux `flock` and a local filesystem. The next pack finishes any interrupted publication before allocating a version. Use a dedicated content domain on a different registrable domain from your application and SSO. Configure wildcard DNS and HTTPS for the content domain, and forward requests to the loopback gateway with the original Host header. Restrict access to the store and keep key material outside both the store and the artifact source. Configure the proxy and any upstream logging or monitoring to omit query strings for `/_aart/enter`.
+
+```bash
+# Create a signing pair in an operator-only directory.
+umask 077
+mkdir -p ./keys
+aart keygen --out-dir ./keys
+
+# Pack an immutable bundle and retain its receipt for the signer.
+aart pack ./artifact \
+  --store /srv/aart-store \
+  --partition recon-internal \
+  --slug q2-margin-brief \
+  --mode private \
+  --content-domain aart.bzdr.dev \
+  --json > receipt.json
+
+# Give the gateway only the public key. By default it generates a fresh
+# cookie secret on startup. To retain sessions across restarts, supply
+# --cookie-secret-file with a protected file containing 32 cryptographically random bytes.
+aart serve --store /srv/aart-store --public-key ./keys/aart-ticket.pub \
+  --host 127.0.0.1 --port 8250
+```
+
+After authorizing the viewer, run the following in a second terminal from the checkout. Set `viewer` to that viewer's identifier. The example pipes the signed URL to the Wayland clipboard without printing it or passing it as a command-line argument. Disable clipboard history before running it.
+
+```bash
+node --input-type=module <<'JS' | wl-copy
+import fs from "node:fs";
+import { mintViewerTicket } from "./lib/ticket.mjs";
+
+const { gatewayUri, partition, slug, versionNum } =
+  JSON.parse(fs.readFileSync("./receipt.json", "utf8"));
+const key = fs.readFileSync("./keys/aart-ticket.key", "utf8");
+const url = new URL("/_aart/enter", gatewayUri);
+url.searchParams.set("ticket", mintViewerTicket(key, {
+  partition, slug, versionNum, viewer: "approved-viewer", ttlSeconds: 120
+}));
+process.stdout.write(url.href);
+JS
+```
+
+For your own access, paste the URL into a private browser window and open it over HTTPS. For another approved viewer, deliver the URL through a private channel that suppresses link previews, and have them open it before it expires. Clear the clipboard with `wl-copy --clear`. The URL is a reusable bearer credential until its ticket expires. Keep it out of the receipt, shell history, shared logs, and issue trackers.
+
+The gateway verifies the ticket signature, expiry, partition, slug, and version, then sets a host-only, Secure, HttpOnly cookie and redirects to `/`. The cookie expires independently of the ticket. Every v2 artifact mode except `public` requires a session. V2 packing supports `private`, `grant`, and `public`.
+
+Revoke the entire version, including active sessions, using its receipt's partition, slug, and version. The gateway returns HTTP 410 on subsequent requests.
+
+```bash
+aart revoke-v2 --store /srv/aart-store --partition recon-internal --slug q2-margin-brief --version 1
+```
+
+Each version has its own origin for browser storage and cookies. Artifact responses use `Cache-Control: no-store`. The CSP restricts network APIs governed by `connect-src` to the artifact origin, restricts subresources by type, and blocks worker creation, form submissions, object embedding, and framing of the artifact. It still permits top-level navigation, so treat artifact code as trusted. `X-Robots-Tag: noindex, noarchive` asks crawlers to exclude the responses. Use `--vendor` for supported external CDN script and stylesheet URLs.
