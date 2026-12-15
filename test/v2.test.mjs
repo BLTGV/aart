@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { startGatewayServer } from "../lib/gateway.mjs";
+import { createGatewayHandler, startGatewayServer } from "../lib/gateway.mjs";
 import { generateEd25519Keypair, mintViewerTicket, verifyViewerTicket } from "../lib/ticket.mjs";
 import { artifactOriginHost, packVersionedArtifact, revokeVersionedArtifact } from "../lib/v2-store.mjs";
 
@@ -208,7 +208,7 @@ test("Ed25519 viewer tickets verify valid claims and reject tampered, expired, o
   );
 });
 
-test("v2 gateway enforces per-artifact tickets, host-only cookies, airgapped CSP, 405, and 410 revocation", async () => {
+test("v2 gateway enforces per-artifact tickets, host-only cookies, artifact CSP, 405, and 410 revocation", async () => {
   const tmp = makeTempDir();
   const srcPriv = path.join(tmp, "src-priv");
   const srcPub = path.join(tmp, "src-pub");
@@ -254,9 +254,10 @@ test("v2 gateway enforces per-artifact tickets, host-only cookies, airgapped CSP
     const unauth = await httpRequest({ port, hostHeader: privArt.manifest.originHost, reqPath: "/" });
     assert.equal(unauth.status, 401);
 
-    // Public artifact renders without cookie and carries airgapped CSP
+    // Public artifact renders without cookie and carries artifact CSP
     const pubRes = await httpRequest({ port, hostHeader: pubArt.manifest.originHost, reqPath: "/" });
     assert.equal(pubRes.status, 200);
+    assert.equal(pubRes.headers["cache-control"], "no-store");
     assert.match(pubRes.body, /Public Brief/);
     assert.match(pubRes.headers["content-security-policy"], /connect-src 'self'/);
 
@@ -299,9 +300,41 @@ test("v2 gateway enforces per-artifact tickets, host-only cookies, airgapped CSP
       port,
       hostHeader: privArt.manifest.originHost,
       reqPath: "/",
-      headers: { Cookie: cookiePair }
+      headers: { Cookie: `unrelated=%ZZ; ${cookiePair}` }
     });
     assert.equal(okGet.status, 200);
+    assert.equal(okGet.headers["cache-control"], "no-store");
+    assert.match(okGet.headers["content-security-policy"], /worker-src 'none'/);
+    const privateRequest = (options = {}) =>
+      httpRequest({ port, hostHeader: privArt.manifest.originHost, ...options });
+
+    assert.equal((await privateRequest({ headers: { Cookie: "aart_v=%ZZ" } })).status, 401);
+    assert.equal((await privateRequest({ headers: { Cookie: `${cookiePair}; ${cookiePair}` } })).status, 401);
+    assert.equal((await privateRequest({ reqPath: "/%00", headers: { Cookie: cookiePair } })).status, 400);
+    assert.equal((await privateRequest({ reqPath: "//elsewhere.test/" })).status, 400);
+    assert.equal((await privateRequest({ hostHeader: `${privArt.manifest.originHost}:bad` })).status, 400);
+    assert.equal((await privateRequest({ hostHeader: `${privArt.manifest.originHost}:${port}` })).status, 401);
+
+    const manifestFile = path.join(privArt.versionDir, "manifest.json");
+    const hostFile = path.join(store, "hosts", `${privArt.manifest.originHost}.json`);
+    const hostIndex = fs.readFileSync(hostFile);
+    for (const accessMode of ["grant", "capability_link", "unknown", undefined]) {
+      fs.writeFileSync(manifestFile, JSON.stringify({ ...privArt.manifest, accessMode }));
+      assert.equal((await privateRequest()).status, 401);
+      assert.equal((await privateRequest({ method: "HEAD", headers: { Cookie: cookiePair } })).status, 200);
+    }
+    fs.writeFileSync(manifestFile, "{");
+    assert.equal((await privateRequest()).status, 500);
+    fs.writeFileSync(manifestFile, JSON.stringify(privArt.manifest));
+    fs.writeFileSync(hostFile, JSON.stringify({ partition: "..", slug: "elsewhere", versionNum: 1 }));
+    assert.equal((await privateRequest()).status, 500);
+    fs.writeFileSync(hostFile, hostIndex);
+    const movedIndex = path.join(tmp, "moved-index.html");
+    fs.renameSync(path.join(privArt.versionDir, "files", "index.html"), movedIndex);
+    fs.symlinkSync(movedIndex, path.join(privArt.versionDir, "files", "index.html"));
+    assert.equal((await privateRequest({ headers: { Cookie: cookiePair } })).status, 404);
+    fs.unlinkSync(path.join(privArt.versionDir, "files", "index.html"));
+    fs.renameSync(movedIndex, path.join(privArt.versionDir, "files", "index.html"));
     assert.match(okGet.body, /Secret Brief/);
     assert.match(okGet.headers["content-security-policy"], /connect-src 'self'/);
     assert.match(okGet.headers["content-security-policy"], /form-action 'none'/);
@@ -376,6 +409,14 @@ test("CLI keygen, pack --json, and revoke-v2 --json work end-to-end", () => {
   assert.ok(fs.existsSync(kgOut.privateKeyPath));
   assert.ok(fs.existsSync(kgOut.publicKeyPath));
   assert.equal(fs.statSync(kgOut.privateKeyPath).mode & 0o777, 0o600);
+  const before = [kgOut.privateKeyPath, kgOut.publicKeyPath].map((file) => fs.readFileSync(file));
+  const retry = () => spawnSync(process.execPath, [bin, "keygen", "--out-dir", keysDir], { encoding: "utf8" });
+  assert.equal(retry().status, 1);
+  assert.deepEqual([kgOut.privateKeyPath, kgOut.publicKeyPath].map((file) => fs.readFileSync(file)), before);
+  fs.unlinkSync(kgOut.privateKeyPath);
+  assert.equal(retry().status, 1);
+  assert.equal(fs.existsSync(kgOut.privateKeyPath), false);
+  assert.deepEqual(fs.readFileSync(kgOut.publicKeyPath), before[1]);
 
   const pk = spawnSync(
     process.execPath,
@@ -416,4 +457,117 @@ test("CLI keygen, pack --json, and revoke-v2 --json work end-to-end", () => {
   assert.ok(rvOut.revokedAt);
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+function packFixture(t) {
+  const tmp = makeTempDir();
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const sourceDir = path.join(tmp, "source");
+  const storeRoot = path.join(tmp, "store");
+  fs.mkdirSync(sourceDir);
+  fs.writeFileSync(path.join(sourceDir, "index.html"), '<script src="https://cdn.invalid/a.js"></script>');
+  const partition = "ops";
+  const slug = "artifact";
+  const slugRoot = path.join(storeRoot, "blobs", partition, slug);
+  const pack = (options = {}) => packVersionedArtifact({ sourceDir, storeRoot, partition, slug, ...options });
+  return { tmp, sourceDir, storeRoot, partition, slug, slugRoot, pack };
+}
+
+test("staging keeps in-progress and failed packs invisible and an explicit race preserves the winner", async (t) => {
+  const { sourceDir, storeRoot, partition, slug, slugRoot, pack } = packFixture(t);
+  const hostFile = path.join(storeRoot, "hosts", `${artifactOriginHost(partition, slug, 1)}.json`);
+  await assert.rejects(pack({ vendor: true, fetchImpl: async () => ({ ok: false, status: 404 }) }), /Failed to vendor/);
+  assert.deepEqual(fs.readdirSync(slugRoot), []);
+  assert.equal(fs.existsSync(hostFile), false);
+
+  let finishFetch;
+  const fetching = new Promise((resolve) => { finishFetch = resolve; });
+  const pending = pack({ versionNum: 1, vendor: true, fetchImpl: () => fetching });
+  assert.equal(fs.existsSync(path.join(slugRoot, "v1")), false);
+  assert.equal(fs.existsSync(hostFile), false);
+  fs.writeFileSync(path.join(sourceDir, "index.html"), "<h1>Winner</h1>");
+  const winner = await pack({ versionNum: 1, accessMode: "public" });
+  finishFetch({ ok: true, arrayBuffer: async () => Buffer.from("window.a = 1;") });
+  await assert.rejects(pending, /Immutable version already exists/);
+  assert.deepEqual(fs.readdirSync(slugRoot).sort(), ["latest.json", "v1"]);
+  assert.equal(fs.readFileSync(path.join(winner.versionDir, "files", "index.html"), "utf8"), "<h1>Winner</h1>");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(winner.versionDir, "manifest.json"))).accessMode, "public");
+});
+
+test("automatic numbering uses the highest committed bundle and index collisions leave no partial version", async (t) => {
+  const { storeRoot, partition, slug, slugRoot, pack } = packFixture(t);
+  await pack({ versionNum: 8 });
+  await pack({ versionNum: 3 });
+  const latestFile = path.join(slugRoot, "latest.json");
+  assert.equal(JSON.parse(fs.readFileSync(latestFile)).versionNum, 8);
+  fs.writeFileSync(latestFile, '{"versionNum":3}');
+  const hostFile = path.join(storeRoot, "hosts", `${artifactOriginHost(partition, slug, 9)}.json`);
+  fs.writeFileSync(hostFile, "existing");
+  await assert.rejects(pack(), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(hostFile, "utf8"), "existing");
+  assert.equal(fs.readFileSync(latestFile, "utf8"), '{"versionNum":3}');
+  assert.deepEqual(fs.readdirSync(slugRoot).sort(), ["latest.json", "v3", "v8"]);
+  fs.unlinkSync(hostFile);
+  assert.equal((await pack()).manifest.versionNum, 9);
+  assert.equal(JSON.parse(fs.readFileSync(latestFile)).versionNum, 9);
+});
+
+test("pack rejects source-contained stores, including store paths reached via symlinks", async (t) => {
+  const { tmp, sourceDir, storeRoot, pack } = packFixture(t);
+  const alias = path.join(tmp, "alias");
+  fs.symlinkSync(sourceDir, alias);
+  for (const dir of [sourceDir, path.join(sourceDir, "new"), alias, path.join(alias, "new")]) {
+    await assert.rejects(pack({ storeRoot: dir }), /outside the source directory/);
+  }
+  fs.mkdirSync(storeRoot);
+  fs.symlinkSync(sourceDir, path.join(storeRoot, "blobs"));
+  await assert.rejects(pack(), /symlinks/);
+  assert.deepEqual(fs.readdirSync(sourceDir), ["index.html"]);
+});
+
+test("v2 inputs reject invalid numeric values, unsupported modes and malformed flags", async (t) => {
+  const { tmp, sourceDir, storeRoot, partition, slug, pack } = packFixture(t);
+  const pair = generateEd25519Keypair();
+  const claims = { partition, slug, versionNum: 1 };
+  for (const value of [0, -1, Infinity, NaN, true, "1"]) {
+    await assert.rejects(pack({ ttlDays: value }), /ttlDays/);
+    await assert.rejects(pack({ versionNum: value }), /versionNum/);
+    assert.throws(() => mintViewerTicket(pair.privateKey, { ...claims, ttlSeconds: value }), /TTL/);
+    assert.throws(() => mintViewerTicket(pair.privateKey, { ...claims, versionNum: value }), /versionNum/);
+  }
+  for (const value of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(pack({ versionNum: value }), /versionNum/);
+    assert.throws(() => revokeVersionedArtifact(storeRoot, partition, slug, value), /versionNum/);
+    assert.throws(() => mintViewerTicket(pair.privateKey, { ...claims, versionNum: value }), /versionNum/);
+  }
+  await assert.rejects(pack({ accessMode: "capability_link" }), /accessMode/);
+
+  const cli = (...args) => spawnSync(process.execPath, [path.resolve("bin/aart.mjs"), ...args], {
+    encoding: "utf8"
+  });
+  const base = ["--store", storeRoot, "--partition", partition, "--slug", slug];
+  for (const args of [
+    ["--version"], ["--version=0"], ["--version=9007199254740992"], ["--version=1=2"], ["--version=1.0000000000000001"],
+    ["--ttl"], ["--ttl="], ["--ttl=1e999"], ["--vendor=false"], ["--mode=public", "--mode=private"],
+    ["--mod=public"], ["--mode=capability_link"]
+  ]) {
+    assert.equal(cli("pack", sourceDir, ...base, ...args).status, 1, args.join(" "));
+  }
+  assert.equal(cli("revoke-v2", ...base, "--version").status, 1);
+  assert.equal(cli("keygen", "--out-dir").stdout, "");
+  assert.equal(fs.existsSync(storeRoot), false);
+
+  const pubKeyFile = path.join(tmp, "ticket.pub");
+  const secretFile = path.join(tmp, "secret");
+  fs.writeFileSync(pubKeyFile, pair.publicKey);
+  const serve = ["serve", "--store", storeRoot, "--public-key", pubKeyFile, "--port=0"];
+  for (const size of [0, 31]) {
+    const cookieSecret = Buffer.alloc(size);
+    assert.throws(() => createGatewayHandler({ storeRoot, cookieSecret }), /32 bytes/);
+    fs.writeFileSync(secretFile, cookieSecret);
+    assert.match(cli(...serve, "--cookie-secret-file", secretFile).stderr, /32 bytes/);
+  }
+  assert.match(cli(...serve, "--cookie-ttl=0").stderr, /TTL/);
+  assert.equal(cli(...serve, "--cookie-ttl").status, 1);
+  assert.throws(() => createGatewayHandler({ storeRoot, cookieTtlSeconds: Infinity }), /TTL/);
 });
