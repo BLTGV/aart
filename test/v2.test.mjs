@@ -57,7 +57,7 @@ test("v2 pack creates immutable v1/v2 bundles, refuses overwrite, and emits work
   const r1 = await packVersionedArtifact({
     sourceDir: src1,
     storeRoot: store,
-    partition: "recon-internal",
+    partition: "example-team",
     slug: "margin-brief",
     accessMode: "private",
     initiative: "REC",
@@ -68,14 +68,14 @@ test("v2 pack creates immutable v1/v2 bundles, refuses overwrite, and emits work
     contentDomain: "aart.bzdr.dev"
   });
 
-  assert.equal(r1.receipt.partition, "recon-internal");
+  assert.equal(r1.receipt.partition, "example-team");
   assert.equal(r1.receipt.initiative, "REC");
   assert.equal(r1.receipt.itemShortId, "REC-42");
   assert.equal(r1.receipt.slug, "margin-brief");
   assert.equal(r1.receipt.versionNum, 1);
   assert.equal(r1.receipt.accessMode, "private");
   assert.match(r1.receipt.sha256, /^[a-f0-9]{64}$/);
-  assert.equal(r1.receipt.gatewayUri, `https://${artifactOriginHost("recon-internal", "margin-brief", 1, "aart.bzdr.dev")}/`);
+  assert.equal(r1.receipt.gatewayUri, `https://${artifactOriginHost("example-team", "margin-brief", 1, "aart.bzdr.dev")}/`);
   assert.equal(r1.receipt.note, "Initial draft");
   assert.equal(r1.receipt.sourceThread, "t3-thread://v2/test/thread-1");
   assert.ok(Date.parse(r1.receipt.expiresAt) > Date.now());
@@ -86,7 +86,7 @@ test("v2 pack creates immutable v1/v2 bundles, refuses overwrite, and emits work
       packVersionedArtifact({
         sourceDir: src2,
         storeRoot: store,
-        partition: "recon-internal",
+        partition: "example-team",
         slug: "margin-brief",
         versionNum: 1
       }),
@@ -97,7 +97,7 @@ test("v2 pack creates immutable v1/v2 bundles, refuses overwrite, and emits work
   const r2 = await packVersionedArtifact({
     sourceDir: src2,
     storeRoot: store,
-    partition: "recon-internal",
+    partition: "example-team",
     slug: "margin-brief"
   });
   assert.equal(r2.receipt.versionNum, 2);
@@ -109,7 +109,7 @@ test("v2 pack creates immutable v1/v2 bundles, refuses overwrite, and emits work
   const r1Repeat = await packVersionedArtifact({
     sourceDir: src1,
     storeRoot: store2,
-    partition: "recon-internal",
+    partition: "example-team",
     slug: "margin-brief"
   });
   assert.equal(r1Repeat.receipt.sha256, r1.receipt.sha256);

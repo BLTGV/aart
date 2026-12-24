@@ -150,7 +150,7 @@ aart keygen --out-dir ./keys
 # Pack an immutable bundle and retain its receipt for the signer.
 aart pack ./artifact \
   --store /srv/aart-store \
-  --partition recon-internal \
+  --partition example-team \
   --slug q2-margin-brief \
   --mode private \
   --content-domain aart.bzdr.dev \
@@ -188,7 +188,7 @@ The gateway verifies the ticket signature, expiry, partition, slug, and version,
 Revoke the entire version, including active sessions, using its receipt's partition, slug, and version. The gateway returns HTTP 410 on subsequent requests.
 
 ```bash
-aart revoke-v2 --store /srv/aart-store --partition recon-internal --slug q2-margin-brief --version 1
+aart revoke-v2 --store /srv/aart-store --partition example-team --slug q2-margin-brief --version 1
 ```
 
 Each version has its own origin for browser storage and cookies. Artifact responses use `Cache-Control: no-store`. The CSP restricts network APIs governed by `connect-src` to the artifact origin, restricts subresources by type, and blocks worker creation, form submissions, object embedding, and framing of the artifact. It still permits top-level navigation, so treat artifact code as trusted. `X-Robots-Tag: noindex, noarchive` asks crawlers to exclude the responses. Use `--vendor` for supported external CDN script and stylesheet URLs.
